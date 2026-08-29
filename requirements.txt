@@ -1,8 +1,8 @@
 flask
-requests
+waitress
+ccxt
 pandas
 numpy
-ccxt
 numba
+requests
 python-dotenv
-urllib3
