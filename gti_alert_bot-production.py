@@ -350,7 +350,7 @@ def module_micro_tsi2_sc_sv(exchange, symbol: str) -> dict:
     return micro_status
 
 
-def module_rsi_standalone(series: pd.Series, period: int = 14) -> dict:
+def module_rsi_standalone(series: pd.Series, period: int = 6) -> dict:
     delta = series.diff()
     gain = delta.where(delta > 0, 0.0)
     loss = -delta.where(delta < 0, 0.0)
@@ -362,9 +362,9 @@ def module_rsi_standalone(series: pd.Series, period: int = 14) -> dict:
     rsi_series = 100 - (100 / (1 + rs))
     rsi_val = rsi_series.iloc[-1]
 
-    if rsi_val >= 70:
+    if rsi_val >= 80:
         label, emoji = "SOBRECOMPRA", "🔴"
-    elif rsi_val <= 30:
+    elif rsi_val <= 20:
         label, emoji = "SOBREVENTA", "🔵"
     else:
         label, emoji = "NEUTRO", "⚪"
