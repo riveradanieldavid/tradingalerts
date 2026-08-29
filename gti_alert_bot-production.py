@@ -1,5 +1,3 @@
-# PRODUCTION
-
 import os
 import time
 import requests
@@ -16,19 +14,53 @@ from email.mime.text import MIMEText
 from email.mime.multipart import MIMEMultipart
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
+import threading
 
-# Cargar variables de entorno desde el archivo .env
+# Cargar variables de entorno
 load_dotenv()
 
 # Desactivar avisos de Pygame
 os.environ['PYGAME_HIDE_SUPPORT_PROMPT'] = "hide"
 
-# NO PYGAME NO MIXER NO KEYBOARD
-# import pygame
-# pygame.mixer.init() 
+# ==============================================================================
+# === SERVIDOR FLASK DE PRODUCCIÓN & HACK KEEP-ALIVE PARA RENDER ==============
+# ==============================================================================
+from flask import Flask
+from waitress import serve
 
-# stop sound key
-# import keyboard
+app = Flask(__name__)
+
+@app.route('/')
+@app.route('/health')
+def home():
+    return "Bot de Trading activo y saludable", 200
+
+def run_web():
+    port = int(os.getenv("PORT", 10000))
+    serve(app, host='0.0.0.0', port=port)
+
+# Hilo para mantener levantado Flask con servidor de producción WSGI
+threading.Thread(target=run_web, daemon=True).start()
+
+def keep_alive_render():
+    """Realiza peticiones a la URL de Render para evitar que la instancia se duerma."""
+    render_url = os.getenv("RENDER_EXTERNAL_URL")
+    if not render_url:
+        print("⚠️ RENDER_EXTERNAL_URL no configurada. El bot dependerá solo del tráfico entrante.")
+        return
+
+    health_url = f"{render_url.rstrip('/')}/health"
+    print(f"🔗 Keep-alive Render activado hacia: {health_url}")
+    
+    while True:
+        time.sleep(840)  # Cada 14 minutos (Render duerme a los 15 min de inactividad)
+        try:
+            res = requests.get(health_url, timeout=10)
+            print(f"💓 Keep-alive ping enviado a Render: Status {res.status_code}")
+        except Exception as e:
+            print(f"⚠️ Error en ping keep-alive Render: {e}")
+
+threading.Thread(target=keep_alive_render, daemon=True).start()
 
 # ==============================================================================
 # === 1. CONFIGURACIÓN GENERAL =================================================
@@ -43,7 +75,7 @@ SIGNALS_TIMEFRAME = '15m'             # TF base para color general de Señal GTI
 GTI_TIMEFRAMES = ['1w', '1d', '4h', '1h']   # Timeframes para lectura detallada GTI
 GTI_PERIODS = [5, 11, 14, 18, 30]           # Periodos TSI a calcular por TF
 
-# Flechas indicadoras de dirección TSI (Dirección del valor: positivo vs negativo)
+# Flechas indicadoras de dirección TSI
 GTI_ARROW_UP = ' 🔻'      # Flecha/Icono cuando TSI >= LIMIT_SC
 GTI_ARROW_DOWN = '🔼'    # Flecha/Icono cuando TSI < LIMIT_SV
 
@@ -51,8 +83,8 @@ GTI_ARROW_DOWN = '🔼'    # Flecha/Icono cuando TSI < LIMIT_SV
 MACRO_TIMEFRAMES = ['1M', '1w', '1d']       # TFs para Macro TSI 2
 MICRO_TIMEFRAMES = ['4h', '1h', '15m']      # TFs para Micro TSI 2 (SC/SV)
 
-LIMIT_SC = 0.6                       # Umbral Sobrecompra GTI y TSI 2
-LIMIT_SV = -0.6                      # Umbral Sobreventa GTI y TSI 2
+LIMIT_SC = 0.6                               # Umbral Sobrecompra GTI y TSI 2
+LIMIT_SV = -0.6                              # Umbral Sobreventa GTI y TSI 2
 
 # ------------------------------------------------------------------------------
 # 🎛️ INTERRUPTORES DE MÓDULOS DE NOTIFICACIÓN
@@ -64,16 +96,9 @@ ENABLE_RSI_NOTIF   = True    # Notificar estado / extremos de RSI?
 
 # 🔄 NOTIFICACIÓN TOTAL PERIÓDICA (Reporte de estado cada X tiempo)
 ENABLE_PERIODIC_FULL_NOTIF = True # Envía el reporte completo periódicamente?
-PERIODIC_NOTIF_MINUTES     = 1    # Intervalo en minutos para el reporte completo
+PERIODIC_NOTIF_MINUTES     = 15   # Ajustado a 15 min para evitar exceso de notificaciones
 
 # ------------------------------------------------------------------------------
-
-SOUND_FILES = {
-    'YELLOW': 'sound_yellow.wav',
-    'RED':    'sound_red.wav',
-    'BLUE':   'sound_blue.wav',
-    'GRAY':   'sound_gray.wav'
-}
 
 TELEGRAM_BOT_TOKEN = os.getenv("TG_TOKEN")
 TELEGRAM_CHAT_ID = os.getenv("TG_CHAT_ID")
@@ -84,8 +109,6 @@ EMAIL_SENDER = os.getenv("EMAIL_SENDER")
 EMAIL_PASSWORD = os.getenv("EMAIL_PASSWORD")
 EMAIL_RECEIVER = os.getenv("EMAIL_RECEIVER")
 
-# --- FILTRO DE DIRECCIÓN DE ALERTAS ---
-# Opciones: 'SV' (solo sobreventa/largos), 'SC' (solo sobrecompra/cortos), 'BOTH' (ambas)
 ALERT_DIRECTION = 'BOTH'
 
 # Variable global de memoria para controlar cambios de estado
@@ -96,19 +119,25 @@ LAST_STATE = {
     'micro_states': {},
     'rsi_label': None,
     'last_price': None,
-    'last_periodic_sent': 0  # Timestamp del último envío periódico
+    'last_periodic_sent': 0
+}
+
+# CACHÉ LOCAL DE KLINES PARA PROTEGER RATE LIMIT DE BINANCE
+KLINES_CACHE = {}
+TF_CACHE_TTL = {
+    '15m': 10,     # Refrescar cada 10 seg
+    '1h':  60,     # Refrescar cada 1 min
+    '4h':  300,    # Refrescar cada 5 min
+    '1d':  900,    # Refrescar cada 15 min
+    '1w':  1800,   # Refrescar cada 30 min
+    '1M':  3600    # Refrescar cada 1 hora
 }
 
 print(f"TG_TOKEN   : {'OK' if TELEGRAM_BOT_TOKEN else '❌ VACIO'}")
 print(f"TG_CHAT_ID : {TELEGRAM_CHAT_ID if TELEGRAM_CHAT_ID else '❌ VACIO'}")
 
-# --- CONFIGURACIÓN DE AUDIO PARA PRECIO ---
-ENABLE_PRICE_SOUND = True
-SOUND_PRICE_UP = "up.mp3"     # Archivo para cuando el precio sube
-SOUND_PRICE_DOWN = "down.mp3" # Archivo para cuando el precio baja
-
 # ==============================================================================
-# === 2. MOTOR CORE DE CÁLCULO =================================================
+# === 2. MOTOR CORE DE CÁLCULO & CACHÉ API ====================================
 # ==============================================================================
 
 @njit
@@ -144,22 +173,29 @@ def calculate_pearson_tsi(series: pd.Series, period: int) -> pd.Series:
 
 
 def fetch_klines(exchange, symbol: str, timeframe: str, limit: int = 100) -> pd.DataFrame:
+    """Descarga Klines utilizando caché interno de tiempo por timeframe para evitar baneos de IP."""
+    now = time.time()
+    cache_entry = KLINES_CACHE.get(timeframe)
+    ttl = TF_CACHE_TTL.get(timeframe, 15)
+
+    if cache_entry and (now - cache_entry['timestamp'] < ttl):
+        return cache_entry['df']
+
     try:
         ohlcv = exchange.fetch_ohlcv(symbol, timeframe, limit=limit)
         df = pd.DataFrame(ohlcv, columns=['timestamp', 'open', 'high', 'low', 'close', 'volume'])
         df['datetime'] = pd.to_datetime(df['timestamp'], unit='ms')
+        KLINES_CACHE[timeframe] = {'timestamp': now, 'df': df}
         return df
     except Exception as e:
         print(f"❌ Error descargando Klines ({timeframe}): {e}")
-        return pd.DataFrame()
-
+        return cache_entry['df'] if cache_entry else pd.DataFrame()
 
 # ==============================================================================
-# === 3. MÓDULO 1: EVALUADOR Y MULTI-DETALLE DE SEÑALES GTI ====================
+# === 3. MÓDULOS DE ANÁLISIS TÉCNICO ==========================================
 # ==============================================================================
 
 def module_gti_signals(df: pd.DataFrame, alert_direction: str = ALERT_DIRECTION) -> dict:
-    """Calcula el estado/color principal de la Señal GTI para el TF base (4h)."""
     df_calc = df.copy()
     for p in GTI_PERIODS:
         df_calc[f'tsi{p}'] = calculate_pearson_tsi(df_calc['close'], p)
@@ -198,7 +234,6 @@ def module_gti_signals(df: pd.DataFrame, alert_direction: str = ALERT_DIRECTION)
 
 
 def module_gti_multi_tf(exchange, symbol: str) -> dict:
-    """Calcula la matriz de TSI para los periodos configurados en W, D, 4h, 1h."""
     multi_gti_data = {}
 
     for tf in GTI_TIMEFRAMES:
@@ -212,14 +247,12 @@ def module_gti_multi_tf(exchange, symbol: str) -> dict:
                 val = tsi_series.iloc[-1]
                 
                 if pd.notna(val):
-                    # Condicional estricto de SC/SV para pintar la flecha
                     if val >= LIMIT_SC:
                         arrow = GTI_ARROW_UP
                     elif val <= LIMIT_SV:
                         arrow = GTI_ARROW_DOWN
                     else:
-                        arrow = " 〇"  # Sin flecha dentro del rango neutral (-0.6 a 0.6)
-                        
+                        arrow = " 〇"
                     period_results[p] = {'val': val, 'arrow': arrow}
                 else:
                     period_results[p] = {'val': 0.0, 'arrow': ''}
@@ -230,10 +263,6 @@ def module_gti_multi_tf(exchange, symbol: str) -> dict:
 
     return multi_gti_data
 
-
-# ==============================================================================
-# === 4. MÓDULO 2: TENDENCIA MACRO & MICRO (TSI 2 INDEPENDIENTE) ===============
-# ==============================================================================
 
 def module_macro_tsi2(exchange, symbol: str) -> dict:
     macro_status = {}
@@ -276,7 +305,7 @@ def module_macro_tsi2(exchange, symbol: str) -> dict:
     elif max_confluence == 2:
         macro_color, macro_emoji = 'BLUE', '🔵'
     else:
-        macro_color, macro_emoji = 'GRAY', '' # ⚪
+        macro_color, macro_emoji = 'GRAY', ''
 
     return {
         'status': macro_status,
@@ -321,10 +350,6 @@ def module_micro_tsi2_sc_sv(exchange, symbol: str) -> dict:
     return micro_status
 
 
-# ==============================================================================
-# === 5. MÓDULO 3: RSI INDEPENDIENTE ==========================================
-# ==============================================================================
-
 def module_rsi_standalone(series: pd.Series, period: int = 14) -> dict:
     delta = series.diff()
     gain = delta.where(delta > 0, 0.0)
@@ -346,9 +371,8 @@ def module_rsi_standalone(series: pd.Series, period: int = 14) -> dict:
 
     return {'val': rsi_val, 'label': label, 'emoji': emoji}
 
-
 # ==============================================================================
-# === 6. NOTIFICACIONES & AUXILIARES ===========================================
+# === 4. SERVICIOS DE NOTIFICACIÓN ============================================
 # ==============================================================================
 
 def clean_html_for_console(text: str) -> str:
@@ -416,38 +440,11 @@ def module_send_email(subject: str, text_html: str, retries: int = 2):
                 time.sleep(1)
 
 
-# ==============================================================================
-# === MÓDULO DE AUDIO ==========================================================
-# ==============================================================================
-
-SOUND_OBJECTS = {}
-for color_key, path_file in SOUND_FILES.items():
-    if os.path.exists(path_file):
-        try:
-            SOUND_OBJECTS[color_key] = pygame.mixer.Sound(path_file)
-        except Exception as e:
-            print(f"⚠️ Error cargando el archivo {path_file}: {e}")
-
-def play_sound(color: str, duration_sec: int = 5):
-    pass
-
-def stop_sound():
-    pass
-    
-def play_price_sound(is_up: bool):
-    pass
-
-# ==============================================================================
-# === 7. CONSTRUCTOR MODULAR DE MENSAJES =======================================
-# ==============================================================================
-
 def build_notification_message(gti, gti_multi, macro, micro, rsi, price_str, now_str, is_periodic=False) -> str:
-    """Construye el mensaje dinámicamente incluyendo la matriz GTI multi-tf identada."""
     msg = f"───────────────────────\n"
     if is_periodic:
         msg += f"<b>📢 REPORTE PROGRAMADO TOTAL ({SYMBOL})</b>\n"
 
-    # MÓDULO MACRO
     if ENABLE_MACRO_NOTIF or is_periodic:
         msg += f"<b>{macro['emoji']} MACRO TENDENCIA (TSI 2): {macro['color']}</b>\n"
         msg += f"  • <b>Activo:</b> {SYMBOL} ({EXCHANGE_NAME.upper()}) {SIGNALS_TIMEFRAME}\n"
@@ -456,18 +453,15 @@ def build_notification_message(gti, gti_multi, macro, micro, rsi, price_str, now
             msg += f"  • <b>{tf_name}:</b> <code>{data['val']:.2f}</code> | {data['state']} {data['role']}\n"
         msg += f"───────────────────────\n"
 
-    # MÓDULO MICRO
     if ENABLE_MICRO_NOTIF or is_periodic:
         msg += f"<b>📊 MICRO/INTRA TSI 2 (SC/SV ≥ {LIMIT_SC}):</b>\n"
         for tf_name, data in micro.items():
             msg += f"  • <b>{tf_name}:</b> <code>{data['val']:.2f}</code> | {data['tag']} {data['role']}\n"
         msg += f"───────────────────────\n"
 
-    # MÓDULO GTI (SEÑAL GENERAL + MULTI TIMEFRAME DETALLADO)
     if ENABLE_GTI_NOTIF or is_periodic:
         msg += f"<b>{gti['emoji']} SEÑAL GTI ({SIGNALS_TIMEFRAME}): {gti['side']} {gti['color']}</b>\n"
         
-        # Lectura multi-tf identada (Fila 1: 5, 11 | Fila 2: 14, 18, 30)
         for tf_name, periods_dict in gti_multi.items():
             p5 = f"_5: <code>{periods_dict[5]['val']:.2f}</code> {periods_dict[5]['arrow']}".strip()
             p11 = f"11: <code>{periods_dict[11]['val']:.2f}</code> {periods_dict[11]['arrow']}".strip()
@@ -482,7 +476,6 @@ def build_notification_message(gti, gti_multi, macro, micro, rsi, price_str, now
             
         msg += f"───────────────────────\n"
 
-    # MÓDULO RSI
     if ENABLE_RSI_NOTIF or is_periodic:
         msg += f"<b>{rsi['emoji']} RSI (14) {SIGNALS_TIMEFRAME}:</b> <code>{rsi['val']:.2f}</code> ({rsi['label']})\n"
         msg += f"───────────────────────\n"
@@ -492,20 +485,16 @@ def build_notification_message(gti, gti_multi, macro, micro, rsi, price_str, now
 
     return msg
 
-
 # ==============================================================================
-# === 8. BUCLE PRINCIPAL (ORQUESTADOR) =========================================
+# === 5. BUCLE PRINCIPAL (ORQUESTADOR) =========================================
 # ==============================================================================
 
 def main():
     global LAST_STATE
     
-    # keyboard.add_hotkey('space', lambda: (stop_sound(), print("🔇 Alarma silenciada manualmente")))
-    
     print(f"🚀 Conectando a {EXCHANGE_NAME.upper()} | Monitoreando {SYMBOL}...")
     print(f"⚙️ Interruptores -> MACRO: {ENABLE_MACRO_NOTIF} | MICRO: {ENABLE_MICRO_NOTIF} | GTI: {ENABLE_GTI_NOTIF} | RSI: {ENABLE_RSI_NOTIF}")
-    print(f"⏰ Notificación Periódica: {'ACTIVADA (' + str(PERIODIC_NOTIF_MINUTES) + 'm)' if ENABLE_PERIODIC_FULL_NOTIF else 'DESACTIVADA'}")
-    print("💡 Presiona la barra [ESPACIO] para silenciar la alarma activa.\n")
+    print(f"⏰ Notificación Periódica: {'ACTIVADA (' + str(PERIODIC_NOTIF_MINUTES) + 'm)' if ENABLE_PERIODIC_FULL_NOTIF else 'DESACTIVADA'}\n")
     
     try:
         exchange_class = getattr(ccxt, EXCHANGE_NAME)
@@ -529,7 +518,6 @@ def main():
                 now_time = time.time()
                 now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
-                # --- COMPARACIÓN Y SONIDO DE PRECIO ---
                 current_price = gti['price']
                 prev_price = LAST_STATE.get('last_price')
 
@@ -544,36 +532,27 @@ def main():
                         price_arrow = "►"
                         is_price_up = None
 
-                    # 1. Reproducir sonido si el precio cambió
                     if is_price_up is not None:
-                        play_price_sound(is_up=is_price_up)
                         print(f"🔔 CAMBIO DE PRECIO: ${prev_price:,.2f} ➔ ${current_price:,.2f} {price_arrow}")
 
-                    # 2. Formatear string para el mensaje de Telegram
                     price_str = f"{price_arrow}<code>${current_price:,.2f}</code> (anterior: <code>${prev_price:,.2f}</code>)"
                     console_price_arrow = f" {price_arrow}"
                 else:
                     price_str = f"<code>${current_price:,.2f}</code>"
                     console_price_arrow = ""
 
-                # --- VERIFICACIÓN DE CAMBIOS POR MÓDULO ---
                 macro_changed = (macro['color'] != LAST_STATE['macro_color'])
-                
                 micro_changed = any(
                     micro[tf]['tag'] != LAST_STATE['micro_states'].get(tf)
                     for tf in micro
                 )
-                
                 gti_changed = (
                     gti['color'] != LAST_STATE['gti_color'] or
                     gti['side'] != LAST_STATE['gti_side']
                 )
-
                 rsi_changed = (rsi['label'] != LAST_STATE.get('rsi_label'))
 
-                # --- LÓGICA DE ACTIVACIÓN DE ALERTA ---
                 trigger_alert = False
-
                 if ENABLE_MACRO_NOTIF and macro_changed and macro['color'] != 'GRAY':
                     trigger_alert = True
 
@@ -586,39 +565,28 @@ def main():
                 if ENABLE_RSI_NOTIF and rsi_changed and rsi['label'] != 'NEUTRO':
                     trigger_alert = True
 
-                # --- CONTROL DE NOTIFICACIÓN PERIÓDICA COMPLETA ---
                 periodic_due = False
                 if ENABLE_PERIODIC_FULL_NOTIF:
                     elapsed_min = (now_time - LAST_STATE['last_periodic_sent']) / 60.0
                     if elapsed_min >= PERIODIC_NOTIF_MINUTES:
                         periodic_due = True
 
-                # --- PROCESAMIENTO DE ENVÍO DE NOTIFICACIONES TELEGRAM/MAIL ---
                 if trigger_alert or periodic_due:
                     msg = build_notification_message(
                         gti, gti_multi, macro, micro, rsi, price_str, now_str, 
                         is_periodic=periodic_due
                     )
 
-                    # CONSOLA NOTIFICACIONES
                     print(clean_html_for_console(msg))
-
-                    # TELEGRAM NOTIFICACIONES
                     send_telegram(msg)
 
-                    # MAIL NOTIFICACIONES
                     if EMAIL_ENABLED:
                         if periodic_due:
                             subject = f"📢 REPORTE PROGRAMADO - {SYMBOL} ({EXCHANGE_NAME.upper()})"
                         else:
                             subject = f"🚨 ALERTA {gti['color']} ({gti['side']}) - {SYMBOL}"
-                        # module_send_email(subject=subject, text_html=msg)
+                        module_send_email(subject=subject, text_html=msg)
 
-                    # SOUND NOTIFICACIONES
-                    # if ENABLE_GTI_NOTIF and gti['color'] != 'GRAY':
-                    #     play_sound(gti['color'])
-
-                    # Actualizar marcas de tiempo y estados enviadas
                     if periodic_due:
                         LAST_STATE['last_periodic_sent'] = now_time
 
@@ -629,17 +597,14 @@ def main():
                     LAST_STATE['rsi_label'] = rsi['label']
 
                 else:
-                    if gti['color'] == 'GRAY':
-                        stop_sound()
                     print(f"[{now_str}] 🔄 Monitoreando {SYMBOL} {SIGNALS_TIMEFRAME} (${current_price:,.2f}{console_price_arrow}) | GTI: {gti['color']} ({gti['side']}) | Macro: {macro['color']}")
 
-                # Actualizamos el último precio registrado en memoria
                 LAST_STATE['last_price'] = current_price
 
         except Exception as e:
             print(f"⚠️ Error en el orquestador principal: {e}")
             
-        time.sleep(3)
+        time.sleep(10)
 
 
 if __name__ == '__main__':
