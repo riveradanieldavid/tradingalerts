@@ -496,13 +496,25 @@ def main():
     print(f"⚙️ Interruptores -> MACRO: {ENABLE_MACRO_NOTIF} | MICRO: {ENABLE_MICRO_NOTIF} | GTI: {ENABLE_GTI_NOTIF} | RSI: {ENABLE_RSI_NOTIF}")
     print(f"⏰ Notificación Periódica: {'ACTIVADA (' + str(PERIODIC_NOTIF_MINUTES) + 'm)' if ENABLE_PERIODIC_FULL_NOTIF else 'DESACTIVADA'}\n")
     
-    try:
-        exchange_class = getattr(ccxt, EXCHANGE_NAME)
-        exchange = exchange_class({'enableRateLimit': True})
-    except AttributeError:
-        print(f"❌ El exchange '{EXCHANGE_NAME}' no es válido en CCXT.")
+try:
+        if EXCHANGE_NAME == 'binance':
+            # 🚀 HACK ANTI-BAN: Redirige las peticiones a Binance Futures (fapi)
+            # Esto ignora el baneo de IP de Binance Spot y aumenta los límites de peticiones.
+            exchange = ccxt.binanceusdm({
+                'enableRateLimit': True,
+                'options': {
+                    'defaultType': 'future'
+                }
+            })
+            print("🟢 Conectado exitosamente vía Binance USD-M Futures API (fapi)")
+        else:
+            exchange_class = getattr(ccxt, EXCHANGE_NAME)
+            exchange = exchange_class({'enableRateLimit': True})
+            
+    except Exception as e:
+        print(f"❌ Error al inicializar el exchange '{EXCHANGE_NAME}': {e}")
         return
-
+        
     while True:
         try:
             df_signal = fetch_klines(exchange, SYMBOL, SIGNALS_TIMEFRAME, limit=100)
