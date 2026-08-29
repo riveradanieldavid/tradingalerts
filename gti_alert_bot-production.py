@@ -620,7 +620,7 @@ def main():
         except Exception as e:
             print(f"⚠️ Error en el orquestador principal: {e}")
             
-        time.sleep(10)
+        time.sleep(30)
 
 
 if __name__ == '__main__':
