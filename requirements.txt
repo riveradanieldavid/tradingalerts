@@ -1,8 +1,8 @@
-ccxt
 flask
 requests
 pandas
 numpy
-ta
-python-telegram-bot
+ccxt
 numba
+python-dotenv
+urllib3
